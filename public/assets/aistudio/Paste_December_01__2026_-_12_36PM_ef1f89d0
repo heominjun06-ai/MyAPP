@@ -1,0 +1,652 @@
+import React, { useState, useEffect } from 'react';
+import { createClient } from '@supabase/supabase-js';
+
+// ==========================================
+// 1. Supabase 연결 설정 (본인 프로젝트 값 입력)
+// ==========================================
+const SUPABASE_URL = 'YOUR_SUPABASE_URL';
+const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY';
+
+const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+// ==========================================
+// 2. DB 스키마와 100% 일치하는 TypeScript 타입
+// ==========================================
+interface Listing {
+  id: string;
+  title: string;
+  price_krw: number;
+  category: string;
+  seller_name: string;
+  campus_zone: string;
+  urgency_badge: string | null;
+  image_url: string | null;
+  created_at: string;
+}
+
+type TabType = 'home' | 'detail' | 'post' | 'chat' | 'profile' | 'verify';
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<TabType>('home');
+  const [listings, setListings] = useState<Listing[]>([]);
+  const [selectedCategory, setSelectedCategory] = useState<string>('전체');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [selectedItem, setSelectedItem] = useState<Listing | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+
+  // 물품 등록 폼 상태 (Group 2.png)
+  const [title, setTitle] = useState('');
+  const [category, setCategory] = useState('전공서적/족보');
+  const [priceKrw, setPriceKrw] = useState('');
+  const [sellerName, setSellerName] = useState('인하비행기 (항공기계 22)');
+  const [campusZone, setCampusZone] = useState('7호관 로비');
+  const [urgencyBadge, setUrgencyBadge] = useState('급처');
+  const [imageUrl, setImageUrl] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  // ==========================================
+  // 3. 초기 데이터 조회 및 실시간(Realtime) 구독
+  // ==========================================
+  const fetchListings = async () => {
+    setLoading(true);
+    const { data, error } = await supabase
+      .from('listings')
+      .select('id, title, price_krw, category, seller_name, campus_zone, urgency_badge, image_url, created_at')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.error('데이터 불러오기 오류:', error.message);
+    } else if (data) {
+      setListings(data);
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    fetchListings();
+
+    // 새 게시글 INSERT 시 실시간 반영
+    const channel = supabase
+      .channel('listings-realtime')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'listings' },
+        (payload) => {
+          const newListing = payload.new as Listing;
+          setListings((prev) => [newListing, ...prev]);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
+  // ==========================================
+  // 4. 새 물품 등록 (INSERT)
+  // ==========================================
+  const handleCreateListing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !priceKrw) return;
+
+    setSubmitting(true);
+    const newItem = {
+      title: title.trim(),
+      price_krw: Number(priceKrw),
+      category,
+      seller_name: sellerName.trim() || '인하공전 학우',
+      campus_zone: campusZone,
+      urgency_badge: urgencyBadge || null,
+      image_url:
+        imageUrl.trim() ||
+        'https://images.unsplash.com/photo-1517694712202-14dd9538aa97?w=400',
+    };
+
+    const { data, error } = await supabase
+      .from('listings')
+      .insert([newItem])
+      .select();
+
+    setSubmitting(false);
+
+    if (error) {
+      alert(`등록 실패: ${error.message}`);
+      return;
+    }
+
+    // 즉시 피드 반영 (Realtime 미활성화 환경 대비)
+    if (data && data.length > 0) {
+      setListings((prev) => {
+        const exists = prev.some((item) => item.id === data[0].id);
+        return exists ? prev : [data[0], ...prev];
+      });
+    }
+
+    // 폼 초기화 후 홈 피드로 이동
+    setTitle('');
+    setPriceKrw('');
+    setImageUrl('');
+    setActiveTab('home');
+  };
+
+  // 카테고리 및 검색 필터링
+  const filteredListings = listings.filter((item) => {
+    const matchCategory =
+      selectedCategory === '전체' || item.category === selectedCategory;
+    const matchSearch =
+      item.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      item.campus_zone.toLowerCase().includes(searchQuery.toLowerCase());
+    return matchCategory && matchSearch;
+  });
+
+  const categories = ['전체', '전공서적/족보', '실습기자재/노트북', '과잠/인하굿즈'];
+  const campusZones = ['7호관 로비', '도서관 앞', '학생회관', '후문'];
+
+  return (
+    <div className="min-h-screen bg-slate-100 flex justify-center">
+      <div className="w-full max-w-md bg-white min-h-screen shadow-xl flex flex-col justify-between relative">
+        {/* 상단 헤더 */}
+        <header className="sticky top-0 z-10 bg-white border-b px-4 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <span className="bg-indigo-600 text-white text-xs font-bold px-2 py-1 rounded">
+              ITC
+            </span>
+            <h1 className="font-bold text-slate-900 text-base">인하공전 마켓</h1>
+          </div>
+          <button
+            onClick={() => setActiveTab('verify')}
+            className="text-xs bg-indigo-50 text-indigo-600 font-semibold px-2.5 py-1 rounded-full"
+          >
+            학우 인증센터
+          </button>
+        </header>
+
+        {/* 메인 콘텐츠 영역 */}
+        <main className="flex-1 overflow-y-auto p-4 pb-24">
+          {/* [화면 6] 홈 마켓플레이스 피드 (Group 6.png) */}
+          {activeTab === 'home' && (
+            <div className="space-y-4">
+              {/* 검색바 */}
+              <input
+                type="text"
+                placeholder="기계과 실습복, 컴정보 전공책, 거래 구역 검색"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full bg-slate-100 rounded-xl px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+
+              {/* 실시간 거래 알림 배너 */}
+              <div className="bg-orange-50 border border-orange-100 text-orange-700 text-xs px-3 py-2.5 rounded-xl">
+                🔥 <b>실시간:</b> 항공운항과 학우가 '항공객실서비스' 교재를 방금 거래했습니다!
+              </div>
+
+              {/* 카테고리 필터 탭 */}
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {categories.map((cat) => (
+                  <button
+                    key={cat}
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap ${
+                      selectedCategory === cat
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              {/* 물품 카드 리스트 */}
+              {loading ? (
+                <p className="text-center text-sm text-slate-400 py-10">
+                  캠퍼스 매물을 불러오는 중...
+                </p>
+              ) : filteredListings.length === 0 ? (
+                <p className="text-center text-sm text-slate-400 py-10">
+                  조건에 맞는 등록 물품이 없습니다.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {filteredListings.map((item) => (
+                    <div
+                      key={item.id}
+                      onClick={() => {
+                        setSelectedItem(item);
+                        setActiveTab('detail');
+                      }}
+                      className="flex gap-3 p-3 border rounded-2xl hover:border-indigo-300 cursor-pointer transition bg-white shadow-sm"
+                    >
+                      <div className="relative w-24 h-24 rounded-xl overflow-hidden bg-slate-200 shrink-0">
+                        <img
+                          src={item.image_url || 'https://via.placeholder.com/150'}
+                          alt={item.title}
+                          className="w-full h-full object-cover"
+                        />
+                        {item.urgency_badge && (
+                          <span className="absolute top-1.5 left-1.5 bg-orange-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded">
+                            {item.urgency_badge}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex-1 flex flex-col justify-between">
+                        <div>
+                          <div className="flex items-center gap-1.5 mb-1">
+                            <span className="text-[11px] bg-indigo-50 text-indigo-600 font-semibold px-2 py-0.5 rounded">
+                              {item.seller_name}
+                            </span>
+                            <span className="text-[11px] text-emerald-600 font-medium">
+                              ★ 매너 4.5
+                            </span>
+                          </div>
+                          <h3 className="text-sm font-bold text-slate-900 line-clamp-1">
+                            {item.title}
+                          </h3>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            📍 {item.campus_zone} 직거래
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-between mt-2">
+                          <span className="font-extrabold text-base text-slate-900">
+                            {item.price_krw.toLocaleString()}원
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            {item.category}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* 플로팅 + 글쓰기 버튼 */}
+              <button
+                onClick={() => setActiveTab('post')}
+                className="fixed bottom-20 right-6 bg-orange-500 hover:bg-orange-600 text-white font-bold text-sm px-4 py-3 rounded-full shadow-lg"
+              >
+                ✏️ + 글쓰기
+              </button>
+            </div>
+          )}
+
+          {/* [화면 2] 물품 등록하기 (Group 2.png) */}
+          {activeTab === 'post' && (
+            <form onSubmit={handleCreateListing} className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-bold text-slate-900">물품 등록하기</h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('home')}
+                  className="text-xs text-slate-500"
+                >
+                  닫기
+                </button>
+              </div>
+
+              <div className="bg-indigo-50 text-indigo-700 text-xs p-3 rounded-xl">
+                💡 인하공전 학우의 88%는 필기 흔적이 있는 교재와 실습 재료를 선호해요!
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  글 제목 *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="예: 기계요소설계 (개정 5판) - 연습문제 풀이 수록"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full border rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  카테고리 *
+                </label>
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  className="w-full border rounded-xl px-3 py-2.5 text-sm bg-white"
+                >
+                  <option value="전공서적/족보">전공서적/족보</option>
+                  <option value="실습기자재/노트북">실습기자재/노트북</option>
+                  <option value="과잠/인하굿즈">과잠/인하굿즈</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  판매 가격 (원) *
+                </label>
+                <input
+                  type="number"
+                  required
+                  placeholder="18000"
+                  value={priceKrw}
+                  onChange={(e) => setPriceKrw(e.target.value)}
+                  className="w-full border rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  판매자 학과/닉네임
+                </label>
+                <input
+                  type="text"
+                  value={sellerName}
+                  onChange={(e) => setSellerName(e.target.value)}
+                  className="w-full border rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  선호 직거래 장소 (CCTV 안전구역)
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {campusZones.map((zone) => (
+                    <button
+                      type="button"
+                      key={zone}
+                      onClick={() => setCampusZone(zone)}
+                      className={`py-2 px-3 rounded-xl text-xs font-semibold border ${
+                        campusZone === zone
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-600'
+                      }`}
+                    >
+                      {campusZone === zone ? `✓ ${zone}` : zone}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  강조 배지 (선택)
+                </label>
+                <input
+                  type="text"
+                  placeholder="급처, 족보포함, 상태최상"
+                  value={urgencyBadge}
+                  onChange={(e) => setUrgencyBadge(e.target.value)}
+                  className="w-full border rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3.5 rounded-xl text-sm shadow"
+              >
+                {submitting ? 'Supabase에 저장 중...' : '등록 완료하고 학우들에게 알리기 →'}
+              </button>
+            </form>
+          )}
+
+          {/* [화면 1] 상품 상세 화면 (Group 1.png) */}
+          {activeTab === 'detail' && selectedItem && (
+            <div className="space-y-4">
+              <button
+                onClick={() => setActiveTab('home')}
+                className="text-xs text-slate-500 font-semibold"
+              >
+                ← 목록으로 돌아가기
+              </button>
+
+              <img
+                src={selectedItem.image_url || 'https://via.placeholder.com/400'}
+                alt={selectedItem.title}
+                className="w-full h-56 object-cover rounded-2xl bg-slate-200"
+              />
+
+              <div className="flex items-center justify-between p-3 bg-slate-50 rounded-xl">
+                <div>
+                  <p className="font-bold text-sm text-slate-900">
+                    {selectedItem.seller_name}
+                  </p>
+                  <p className="text-xs text-slate-500">인천 미추홀구 · 응답률 98%</p>
+                </div>
+                <div className="text-right">
+                  <p className="text-indigo-600 font-extrabold text-sm">4.42 / 4.50</p>
+                  <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded font-bold">
+                    A+ 최고우수학우
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <span className="text-xs text-indigo-600 font-semibold">
+                  {selectedItem.category}
+                </span>
+                <h2 className="text-lg font-bold text-slate-900 mt-1">
+                  {selectedItem.title}
+                </h2>
+                <p className="text-xl font-extrabold text-slate-900 mt-2">
+                  {selectedItem.price_krw.toLocaleString()}원
+                </p>
+              </div>
+
+              <div className="border rounded-2xl p-3 space-y-2">
+                <div className="flex justify-between items-center">
+                  <span className="text-xs font-bold text-slate-800">
+                    🟢 캠퍼스 공식 안전거래 구역
+                  </span>
+                  <span className="text-[10px] bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded font-semibold">
+                    CCTV 24시간 완비
+                  </span>
+                </div>
+                <p className="text-sm font-semibold text-indigo-700">
+                  📍 {selectedItem.campus_zone}
+                </p>
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  onClick={() => setActiveTab('chat')}
+                  className="flex-1 border border-slate-300 font-bold py-3 rounded-xl text-sm"
+                >
+                  💬 1:1 채팅
+                </button>
+                <button
+                  onClick={() => setActiveTab('chat')}
+                  className="flex-1 bg-orange-500 text-white font-bold py-3 rounded-xl text-sm"
+                >
+                  안전거래 예약하기
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* [화면 3] 1:1 채팅 및 공강 시간표 매칭 (Group 3.png) */}
+          {activeTab === 'chat' && (
+            <div className="space-y-4">
+              <div className="bg-indigo-50 border border-indigo-100 rounded-2xl p-3.5 space-y-2">
+                <div className="flex justify-between items-center">
+                  <span className="text-xs font-bold text-indigo-700">
+                    🕒 공강 시간표 스마트 매칭 결과
+                  </span>
+                  <span className="text-[11px] bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full font-semibold">
+                    시간 일치 100%
+                  </span>
+                </div>
+                <p className="text-xs text-slate-700">
+                  두 학우의 공통 공강: <b className="text-indigo-700">3교시 (12:00 ~ 13:00)</b>
+                </p>
+                <button className="w-full bg-indigo-600 text-white text-xs font-bold py-2.5 rounded-xl">
+                  👉 12:30 {selectedItem?.campus_zone || '도서관 앞'} 직거래 약속 잡기
+                </button>
+              </div>
+
+              <div className="space-y-2 text-xs">
+                <div className="bg-slate-100 p-3 rounded-2xl max-w-[80%]">
+                  안녕하세요 학우님! 2교시 수업 끝나고 12시 30분에{' '}
+                  {selectedItem?.campus_zone || '도서관 앞'}에서 뵐 수 있을까요?
+                </div>
+                <div className="bg-indigo-600 text-white p-3 rounded-2xl max-w-[80%] ml-auto">
+                  네 좋아요! 저도 3교시 공강이라 바로 나갈 수 있습니다.
+                </div>
+              </div>
+
+              <div className="border rounded-2xl p-3.5 space-y-2 bg-white shadow-sm">
+                <div className="flex justify-between">
+                  <span className="font-bold text-xs">직거래 약속 확인 카드</span>
+                  <span className="text-[11px] bg-orange-100 text-orange-700 px-2 py-0.5 rounded font-bold">
+                    체결 완료
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600">
+                  일시: <b>화요일 12:30 (3교시 공강)</b>
+                </p>
+                <p className="text-xs text-indigo-600 font-semibold">
+                  장소: 📍 {selectedItem?.campus_zone || '인하공전 도서관 1층 로비 (CCTV존)'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* [화면 5] 인하공전 재학생 인증 (Group 5.png) */}
+          {activeTab === 'verify' && (
+            <div className="space-y-4">
+              <div className="bg-indigo-600 text-white p-4 rounded-2xl space-y-1">
+                <span className="text-[11px] bg-white/20 px-2 py-0.5 rounded-full">
+                  검증된 학우 커뮤니티
+                </span>
+                <h2 className="text-lg font-bold pt-1">
+                  외부인 0%, 인하공전 학우 전용 안심 마켓
+                </h2>
+                <p className="text-xs text-indigo-100">
+                  @itc.ac.kr 웹메일 또는 모바일 학생증으로 30초 만에 인증하세요
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="text-xs font-bold text-slate-700">인하공전 학번</label>
+                  <input
+                    type="text"
+                    defaultValue="202401234"
+                    className="w-full border rounded-xl px-3 py-2.5 text-sm mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-700">학교 웹메일 아이디</label>
+                  <div className="flex gap-2 mt-1">
+                    <input
+                      type="text"
+                      defaultValue="inha_tech24"
+                      className="flex-1 border rounded-xl px-3 py-2.5 text-sm"
+                    />
+                    <span className="bg-slate-100 px-3 py-2.5 rounded-xl text-sm text-slate-600">
+                      @itc.ac.kr
+                    </span>
+                  </div>
+                </div>
+                <button
+                  onClick={() => {
+                    alert('인하공전 재학생 인증이 완료되었습니다!');
+                    setActiveTab('home');
+                  }}
+                  className="w-full bg-indigo-600 text-white font-bold py-3 rounded-xl text-sm"
+                >
+                  인하공전 재학생 인증 완료하기 →
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* [화면 4] 내 프로필 / 캠퍼스 신뢰 성적표 (Group 4.png) */}
+          {activeTab === 'profile' && (
+            <div className="space-y-4">
+              <div className="border rounded-2xl p-4 flex items-center justify-between">
+                <div>
+                  <h2 className="font-bold text-base text-slate-900">
+                    인하비행기 <span className="text-xs font-normal text-slate-500">항공기계과 22학번</span>
+                  </h2>
+                  <span className="inline-block mt-1 text-[11px] bg-emerald-50 text-emerald-700 px-2.5 py-0.5 rounded-full font-semibold">
+                    🛡️ 모바일 학생증 인증 완료 · 유효: 2026-1학기
+                  </span>
+                </div>
+              </div>
+
+              <div className="border rounded-2xl p-4 space-y-3 bg-indigo-50/40">
+                <div className="flex justify-between items-center">
+                  <div>
+                    <p className="text-[10px] font-bold text-indigo-600">
+                      INHATC MANNER TRANSCRIPT
+                    </p>
+                    <h3 className="font-bold text-sm text-slate-900">캠퍼스 신뢰 성적표</h3>
+                  </div>
+                  <span className="bg-orange-500 text-white text-xs font-bold px-2.5 py-1 rounded-full">
+                    A+ 학점
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-4">
+                  <div className="w-16 h-16 rounded-full border-4 border-indigo-600 flex flex-col items-center justify-center bg-white">
+                    <span className="font-extrabold text-indigo-600 text-sm">4.45</span>
+                    <span className="text-[9px] text-slate-400">/ 4.50</span>
+                  </div>
+                  <div>
+                    <p className="font-bold text-sm text-slate-900">상위 1% 모범 거래 학생 🏆</p>
+                    <p className="text-xs text-slate-500">
+                      시간 약속과 신뢰 거래로 인하공전 학우들의 두터운 신뢰를 받고 있어요.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="bg-white p-2 rounded-xl border">
+                    <p className="text-[10px] text-slate-400">시간 약속</p>
+                    <p className="font-bold text-indigo-600 text-sm">100%</p>
+                  </div>
+                  <div className="bg-white p-2 rounded-xl border">
+                    <p className="text-[10px] text-slate-400">상태 일치</p>
+                    <p className="font-bold text-slate-900 text-sm">99%</p>
+                  </div>
+                  <div className="bg-white p-2 rounded-xl border">
+                    <p className="text-[10px] text-slate-400">평균 응답</p>
+                    <p className="font-bold text-orange-500 text-sm">5분 이내</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+
+        {/* 하단 내비게이션 바 */}
+        <nav className="sticky bottom-0 bg-white border-t grid grid-cols-4 py-2 text-center text-xs font-medium text-slate-500">
+          <button
+            onClick={() => setActiveTab('home')}
+            className={activeTab === 'home' ? 'text-indigo-600 font-bold' : ''}
+          >
+            🏠 홈
+          </button>
+          <button
+            onClick={() => setActiveTab('post')}
+            className={activeTab === 'post' ? 'text-indigo-600 font-bold' : ''}
+          >
+            ➕ 등록
+          </button>
+          <button
+            onClick={() => setActiveTab('chat')}
+            className={activeTab === 'chat' ? 'text-indigo-600 font-bold' : ''}
+          >
+            💬 채팅
+          </button>
+          <button
+            onClick={() => setActiveTab('profile')}
+            className={activeTab === 'profile' ? 'text-indigo-600 font-bold' : ''}
+          >
+            👤 프로필
+          </button>
+        </nav>
+      </div>
+    </div>
+  );
+}
